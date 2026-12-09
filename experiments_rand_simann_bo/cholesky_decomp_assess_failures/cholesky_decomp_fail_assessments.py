@@ -226,6 +226,90 @@ def _(np, tf):
     return (safe_tell,)
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    # Failure at experiment 23:
+
+    The following settings cause a failure at experiment 23
+    * 3 analyses
+    * Scaled loss: true
+    * Remove n: true
+    * Large box
+    * 50 experiments
+    * 500 loops
+    * min-max scale inputs: false
+    * Z-scale outputs: false
+    * Do not train error: fix at 0.1
+
+    Runs as normal:
+    ```
+    .
+    Kernel length scales: [   4.41881805   10.93013191    9.43858157 1846.81900877   11.60929557].
+    Kernel variance: 7931.609143676046.
+    Likelihood variance: 0.09999999999999999.
+    Iteration 0.
+    ....
+    Kernel length scales: [  4.50390534  11.14614823   9.75769341 175.91581729  12.19047897].
+    Kernel variance: 8085.9188311757525.
+    Likelihood variance: 0.09999999999999999.
+    Iteration 100.
+    ....
+    Kernel length scales: [  4.49925024  11.33112531   9.70229861 144.37136214  12.27595444].
+    Kernel variance: 8086.651747921652.
+    Likelihood variance: 0.09999999999999999.
+    Iteration 200.
+    ....
+    Kernel length scales: [  4.2943521   10.98565478   9.85359064 226.98995948  12.13487355].
+    Kernel variance: 8087.33720933685.
+    Likelihood variance: 0.09999999999999999.
+    Iteration 300.
+    ....
+    Kernel length scales: [  4.1975744   10.50911218   9.96952334 277.98647016  11.95272134].
+    Kernel variance: 8088.91071454595.
+    Likelihood variance: 0.09999999999999999.
+    Iteration 400.
+    ...
+    ```
+
+    The following error occurs:
+    ```
+    2026-12-09 01:31:41.100223: W tensorflow/core/kernels/linalg/cholesky_op_gpu.cu.cc:205] Cholesky decomposition was not successful for batch 0. The input might not be valid. Filling lower-triangular output with NaNs.
+    2026-12-09 01:31:43.624207: W tensorflow/core/kernels/linalg/cholesky_op_gpu.cu.cc:205] Cholesky decomposition was not successful for batch 0. The input might not be valid. Filling lower-triangular output with NaNs.
+    2026-12-09 01:31:43.624476: E tensorflow/core/kernels/check_numerics_op.cc:293] abnormal_detected_host @0x79825f09ac00 = {1, 0} GPR posterior Cholesky factor is non-finite
+    ```
+
+    `safe_tell` then outputs:
+    ```
+    === GPR Cholesky failure diagnosis ===
+    n = 982, X finite: True, Y finite: True, exact duplicate rows: 0
+    parameter                                           before fit                   after fit
+    .kernel.variance                                   [8090.4459]                 [8092.3078]
+    .kernel.lengthscales              [  4.1069  10.4003  10.1477 203.8971  12.0649][4.2678e+00 1.0533e+01 1.0687e+01 3.1547e-07 1.2736e+01]
+    .likelihood.variance                                     [0.1]                       [0.1]
+
+    2026-12-09 01:31:43.734923: W tensorflow/core/kernels/linalg/cholesky_op.cc:56]
+    Cholesky decomposition was not successful. Eigen::LLT failed with error code 1.
+    Filling lower-triangular output with NaNs.
+
+    K+noise*I finite: True; eig min/max: -1456 / 2.332e+06; cond: -1.6e+03
+    Cholesky of that matrix -> NumPy/CPU ok: False, TF default device (GPU) ok: False
+    VERDICT -> D: K+noise*I is genuinely not positive definite (min eig -1.46e+03)
+    saved state to gp_cholesky_failure.npz
+    ======================================
+
+    2026-12-09 01:31:43.696093: W tensorflow/core/kernels/linalg/cholesky_op_gpu.cu.cc:205]
+    Cholesky decomposition was not successful for batch 0.
+    The input might not be valid. Filling lower-triangular output with NaNs
+
+    safe_tell recovered: pre-fit hyperparameters restored, cache rebuilt on CPU
+    ```
+
+    The recovery sets the lengthscales to the last known good values for that iteration, then continues. The saved data in `gp_cholesky_failure.npz` is then used in `/workspace/experiments_rand_simann_bo/cholesky_decomp_assess_failures/explore_saved_failed_run.py` to show the reason for the failure and the solution.
+    """)
+    return
+
+
 @app.cell
 def _(mo):
     num_analyses = mo.ui.number(label="Number of analyses = ", value=5, start=1)
