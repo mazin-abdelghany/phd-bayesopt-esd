@@ -29,7 +29,7 @@ def _():
     import tensorflow as tf
     import tensorflow_probability as tfp
 
-    return gc, np, pd, tf, time
+    return gc, np, pd, tf, tfp, time
 
 
 @app.cell
@@ -38,8 +38,9 @@ def _():
     import trieste
     from trieste.space import Box
     from trieste.models.gpflow.models import GaussianProcessRegression
+    from trieste.models.optimizer import Optimizer
 
-    return Box, GaussianProcessRegression, gpflow, trieste
+    return Box, GaussianProcessRegression, Optimizer, gpflow, trieste
 
 
 @app.cell
@@ -874,25 +875,120 @@ def _(np, scale_output):
 
 @app.cell
 def _(
+    do_not_train_error,
+    n_experiments,
+    n_loops,
+    num_analyses,
+    num_haltons,
+    radio,
+    remove_n_beta,
+    scale_input,
+    scale_output,
+    scaled_loss,
+):
+    # The one place the results file names are built. The main results file is
+    # results_dir + results_stem + ".csv"; the GP diagnostics file adds "_gp_model".
+    results_dir = "/workspace/experiments_rand_simann_bo/bayes_opt_experiments/"
+
+    results_stem = str(num_analyses.value) + "-stage"
+
+    if scaled_loss.value:
+        results_stem += "_scaled_loss"
+    else:
+        results_stem += "_smooth_loss"
+
+    results_stem += "_" + str(n_experiments) + "x" + str(n_loops + num_haltons.value)
+
+    if do_not_train_error.value:
+        results_stem += "_" + str(radio.value)
+
+    results_stem += "_" + str(num_haltons.value) + "haltons"
+
+    if scale_input.value:
+        results_stem += "_x_min_max"
+    if scale_output.value:
+        results_stem += "_y_z_scaled"
+
+    # change based on objective function
+    results_stem += "_tub_100_8"
+
+    if remove_n_beta.value:
+        results_stem += "_no_n"
+    return results_dir, results_stem
+
+
+@app.cell
+def _(results_stem):
+    results_stem
+    return
+
+
+@app.cell
+def _():
+    import csv
+    import os
+
+    # ---- limits for the GP hyperparameter fit (L-BFGS-B) ----
+    floor_frac = 0.01        # lower limit on each lengthscale, as a fraction of its input's range; 0 = none
+    floor_method = "bounds"  # "bounds": L-BFGS-B box bounds; "transform": Softplus shifted up by the limit
+    noise_floor = 0.0        # lower limit on the likelihood variance when it is trained, e.g. 1e-4;
+                             # 0 = none (GPflow's own minimum of 1e-6 still applies)
+    return csv, floor_frac, floor_method, noise_floor, os
+
+
+@app.cell
+def _(csv, os, results_dir, results_stem):
+    # ---- per-iteration GP diagnostics: one row per BO iteration, same index as bayes_opt_results ----
+    # same name and folder as the main results file (built in the naming cell), plus "_gp_model"
+    gp_path = results_dir + results_stem + "_gp_model.csv"
+    os.makedirs(os.path.dirname(gp_path), exist_ok=True)
+    print(f"GP diagnostics -> {gp_path}")
+
+    def append_model_row(row):
+        """Append one row to the diagnostics CSV; the first row's keys become the header.
+        Written row by row, so everything up to a crash is kept."""
+        new_file = not os.path.exists(gp_path)
+        with open(gp_path, "a", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=list(row.keys()))
+            if new_file:
+                writer.writeheader()
+            writer.writerow(row)
+
+    # # only needed for some of the commented-out diagnostics columns in the loop
+    # import resource
+    # from trieste.models.utils import get_last_optimization_result
+    return append_model_row, gp_path
+
+
+@app.cell
+def _(
     GaussianProcessRegression,
+    Optimizer,
+    append_model_row,
     bayes_opt_results,
     current_lower,
     current_upper,
     delta0,
     delta1,
     do_not_train_error,
+    floor_frac,
+    floor_method,
     fmt_bd,
     gc,
+    gp_path,
     gpflow,
+    label_range,
     labels,
     min_max_unscale,
     mu,
     n_experiments,
     n_loops,
+    noise_floor,
     np,
     num_analyses,
     num_haltons,
     obj_f,
+    os,
     radio,
     remove_n_beta,
     scale_input,
@@ -905,10 +1001,16 @@ def _(
     target_alpha,
     target_power,
     tf,
+    tfp,
     time,
     trieste,
     z_score_scale,
 ):
+    # start a fresh GP diagnostics file every time the experiments run, so a re-run of this cell
+    # never appends to the rows of an earlier run
+    if os.path.exists(gp_path):
+        os.remove(gp_path)
+    
     for i in range(n_experiments):
 
         np.random.seed(short_seed_list[i])
@@ -1024,6 +1126,24 @@ def _(
         kernel = gpflow.kernels.Matern52(
             lengthscales = initial_lengthscales
         )
+    
+        # ranges of the GP's inputs ([0, 1] each when min-max scaled) and the lengthscale limits
+        if scale_input.value:
+            gp_ranges = np.ones(len(current_lower))
+        else:
+            gp_ranges = np.asarray(current_upper, dtype=np.float64) - np.asarray(current_lower, dtype=np.float64)
+        lengthscale_floor = floor_frac * gp_ranges
+
+        if floor_frac > 0 and floor_method == "transform":
+            # alternative to the bounds: Softplus shifted up by the limit (changes the parameterisation)
+            kernel.lengthscales = gpflow.Parameter(
+                initial_lengthscales,
+                transform=tfp.bijectors.Chain([
+                    tfp.bijectors.Shift(tf.constant(lengthscale_floor, dtype=tf.float64)),
+                    tfp.bijectors.Softplus(),
+                ]),
+                dtype=tf.float64,
+            )
 
         # these priors regularize the lengthscale to have ~99% of its probability
         # distribution between +/- exp(3*scale)
@@ -1053,11 +1173,51 @@ def _(
             kernel    = kernel,
             likelihood = likelihood
         )
+    
+        minimize_args = {}  # extra keyword arguments for scipy.optimize.minimize (L-BFGS-B)
+        if floor_method not in ("bounds", "transform"):
+            raise ValueError(f"floor_method must be 'bounds' or 'transform', not {floor_method!r}")
+        if noise_floor > 0 and noise_floor <= gpr.likelihood.variance_lower_bound:
+            raise ValueError(f"noise_floor must be above GPflow's own minimum "
+                             f"({gpr.likelihood.variance_lower_bound}), or 0 for none")
+
+        bound_lengthscales = floor_frac > 0 and floor_method == "bounds"
+        bound_noise = noise_floor > 0  # only matters when the likelihood variance is trainable
+        if bound_lengthscales or bound_noise:
+            # SciPy optimises one flat vector: GPflow's raw (unconstrained) variables, concatenated in
+            # the order of gpr.trainable_variables, here [5 lengthscales, kernel variance] (plus the
+            # noise if it is trained). It needs one (lower, upper) pair per element, in that order.
+            # A lengthscale is stored as raw value u with lengthscale = softplus(u), so the limit
+            # "lengthscale >= 0.04" becomes "u >= softplus^-1(0.04) = -3.199" in SciPy's coordinates.
+            # The noise is stored as softplus(u) + 1e-6, and its own bijector.inverse handles that.
+            ls_param = gpr.kernel.lengthscales
+            noise_param = gpr.likelihood.variance
+            bounds = []
+            for v in gpr.trainable_variables:
+                if bound_lengthscales and v is ls_param.unconstrained_variable:
+                    lower_u = ls_param.bijector.inverse(tf.constant(lengthscale_floor, dtype=tf.float64)).numpy()
+                    bounds += [(float(b), None) for b in np.atleast_1d(lower_u)]
+                elif bound_noise and v is noise_param.unconstrained_variable:
+                    lower_u = noise_param.bijector.inverse(tf.constant(noise_floor, dtype=tf.float64)).numpy()
+                    bounds += [(float(b), None) for b in np.atleast_1d(lower_u)]
+                else:
+                    bounds += [(None, None)] * int(np.prod(v.shape))
+            minimize_args["bounds"] = bounds
+
+        if floor_frac > 0:
+            print(f"Lengthscale lower limit ({floor_method}): {np.round(lengthscale_floor, 4)}")
+        if bound_noise and noise_param.trainable:
+            print(f"Likelihood variance lower limit: {noise_floor}")
+
+        # The same optimiser Trieste uses by default for this model (GPflow's Scipy wrapper, compiled),
+        # plus the bounds. Nothing runs here: Trieste calls it at every refit, passing minimize_args
+        # on to scipy.optimize.minimize.
+        hyper_optimizer = Optimizer(gpflow.optimizers.Scipy(), minimize_args=minimize_args, compile=True)
 
         ###################
         # Bayes opt model #
         ###################
-        bayes_opt_model = GaussianProcessRegression(gpr)
+        bayes_opt_model = GaussianProcessRegression(gpr, optimizer=hyper_optimizer)
 
         # from the source code for trieste.acquisition.optimizer:
         # NUM_SAMPLES_MIN = 5000
@@ -1067,17 +1227,18 @@ def _(
         # num_initial_samples = max(NUM_SAMPLES_MIN, NUM_SAMPLES_DIM * D)
         # where D is the dimensions (K=3 -> D=6; K=5 -> D=10)
         # num_optimization_runs = NUM_RUNS_DIM * D (10 * D)
+        acquisition_rule = trieste.acquisition.rule.EfficientGlobalOptimization(
+            optimizer = trieste.acquisition.optimizer.generate_continuous_optimizer(
+            #    num_initial_samples=10000,  # see above for reason
+            #    num_optimization_runs=500,  # see above for reason
+                num_recovery_runs=500        # left at default
+            )
+        )
         ask_tell = trieste.ask_tell_optimization.AskTellOptimizer(
             search_space     = search_space,
             datasets         = initial_data,
             models           = bayes_opt_model,
-            acquisition_rule = trieste.acquisition.rule.EfficientGlobalOptimization(
-                optimizer = trieste.acquisition.optimizer.generate_continuous_optimizer(
-                #    num_initial_samples=10000,  # see above for reason
-                #    num_optimization_runs=500,  # see above for reason
-                    num_recovery_runs=500        # left at default
-                )
-            )
+            acquisition_rule = acquisition_rule
         )
 
         ############################
@@ -1087,8 +1248,18 @@ def _(
 
         # there are n_loops number of reverse_bounds to iterate through
         for j in range(n_loops):
+            # t_ask = time.perf_counter()
             x_new = ask_tell.ask()
-            x_new_np = x_new.numpy() 
+            # ask_seconds = time.perf_counter() - t_ask
+            x_new_np = x_new.numpy()
+
+            # ---- model state BEFORE this point is told (for gp_model_diagnostics.csv) ----
+            acq_value = float(acquisition_rule.acquisition_function(x_new[:, None, :]).numpy().ravel()[0])
+            # pred_mean_t, pred_var_t = ask_tell.model.predict_y(x_new)  # GP's prediction at x_new, incl. noise
+            # pred_mean = float(pred_mean_t.numpy().ravel()[0])
+            # pred_sd = float(np.sqrt(pred_var_t.numpy().ravel()[0]))
+            # X_prev = ask_tell.dataset.query_points.numpy()
+            # min_dist = float(np.min(np.linalg.norm(X_prev - x_new_np, axis=1)))  # to the nearest earlier point
 
             # print("new point:", x_new.numpy())
             # print(ask_tell.to_result().try_get_final_dataset().query_points)
@@ -1189,6 +1360,7 @@ def _(
             bayes_opt_results["max_ess"].append(max_ess)
             bayes_opt_results["obj_func"].append(y_new)
 
+            # t_tell = time.perf_counter()
             if scale_output.value:
                 y_new_scaled = z_score_scale(
                     y_new,
@@ -1205,6 +1377,50 @@ def _(
                     query_points = x_new,
                     observations = tf.convert_to_tensor([[y_new]], dtype=tf.float64)
                 ))
+
+            # tell_seconds = time.perf_counter() - t_tell
+
+            # ---- model state AFTER the refit -> one row of gp_model_diagnostics.csv ----
+            noise = float(gpr.likelihood.variance.numpy())
+            try:
+                lml = float(gpr.log_marginal_likelihood().numpy())
+            except tf.errors.InvalidArgumentError:
+                lml = float("nan")
+            # opt = get_last_optimization_result(bayes_opt_model)  # SciPy result of this refit
+            # y_obs = float(y_new_scaled if scale_output.value else y_new)  # value told to the GP
+            # X_all = gpr.data[0].numpy()
+            # with tf.device("/CPU:0"):
+            #     K_all = gpr.kernel(tf.constant(X_all)).numpy()
+            # eig = np.linalg.eigvalsh(K_all)  # ~0.25 s per iteration at n = 1000
+            model_row = {
+                "index": (i + 1) * label_range + j + 1,
+                **{f"lengthscale_{d + 1}": float(v)
+                   for d, v in enumerate(np.atleast_1d(gpr.kernel.lengthscales.numpy()))},
+                "kernel_variance": float(gpr.kernel.variance.numpy()),
+                "likelihood_variance": noise,
+                "log_marginal_likelihood": lml,
+                "acq_value": acq_value,
+                # "n_train": int(tf.shape(gpr.data[0])[0]),
+                # "opt_success": bool(opt.success),
+                # "opt_iterations": int(opt.nit),
+                # "opt_evaluations": int(opt.nfev),
+                # "opt_message": str(opt.message),
+                # "pred_mean": pred_mean,
+                # "pred_sd": pred_sd,
+                # "y_obs": y_obs,
+                # "z_score": (y_obs - pred_mean) / pred_sd,
+                # "min_dist": min_dist,
+                # "K_min_eig": float(eig[0]),
+                # "K_max_eig": float(eig[-1]),
+                # "cond_K_plus_noise": float((eig[-1] + noise) / (eig[0] + noise)),
+                # "ask_seconds": ask_seconds,
+                # "tell_seconds": tell_seconds,
+                # "peak_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,  # Linux
+                # "gpu_mem_mb": (tf.config.experimental.get_memory_info("GPU:0")["current"] / 2**20
+                #                if tf.config.list_logical_devices("GPU") else None),
+                # "safe_tell_verdict": "" if report is None else report["verdict"],  # needs report = safe_tell(...)
+            }
+            append_model_row(model_row)
 
             if j % 25 == 0:
                 print(".", end="")
@@ -1226,6 +1442,8 @@ def _(
             print(f"= Completed experiment {i+1}. =")
             print("============================")
 
+        del acquisition_rule
+        del hyper_optimizer
         del ask_tell
         del bayes_opt_model
         del gpr
@@ -1234,6 +1452,24 @@ def _(
         # see https://www.tensorflow.org/api_docs/python/tf/keras/backend/clear_session
         tf.keras.backend.clear_session()
         gc.collect()
+    return
+
+
+@app.cell
+def _(bayes_opt_results, n_experiments, n_loops):
+    # for crashes
+    # Cuts bayes_opt_results back to the last completed experiment after the experiment cell stopped
+    # part-way, so the save cell can write it. Does nothing before a run or after a complete one.
+    _n_rows = len(bayes_opt_results["alpha"])                     # one entry per finished iteration
+    _n_done = len(bayes_opt_results["execute_time"]) // n_loops   # grows only when an experiment finishes
+
+    if _n_rows > 0 and _n_done < n_experiments:
+        for _k in bayes_opt_results.keys():
+            bayes_opt_results[_k] = bayes_opt_results[_k][0:_n_done * n_loops]
+        print(f"Run stopped part-way: kept {_n_done} completed experiment(s), "
+              f"{_n_done * n_loops} rows. Now run the save cell.")
+    else:
+        print("Nothing to trim.")
     return
 
 
@@ -1252,43 +1488,8 @@ def _(bayes_opt_results, pd):
 
 
 @app.cell
-def _(
-    do_not_train_error,
-    n_experiments,
-    n_loops,
-    num_analyses,
-    num_haltons,
-    radio,
-    remove_n_beta,
-    scale_input,
-    scale_output,
-    scaled_loss,
-):
-    file_name = str(num_analyses.value) + "-stage"
-
-    if scaled_loss.value:
-        file_name += "_scaled_loss"
-    else:
-        file_name += "_smooth_loss"
-
-    file_name += "_" + str(n_experiments) + "x" + str(n_loops + num_haltons.value)
-
-    if do_not_train_error.value:
-        file_name += "_" + str(radio.value)
-
-    file_name += "_" + str(num_haltons.value) + "haltons"
-
-    if scale_input.value:
-        file_name += "_x_min_max"
-    if scale_output.value:
-        file_name += "_y_z_scaled"
-
-    file_name += "_tub_parab_100_8_high_prec"
-
-    if remove_n_beta.value:
-        file_name += "_no_n"
-
-    file_name += ".csv"
+def _(results_stem):
+    file_name = results_stem + ".csv"
     return (file_name,)
 
 
@@ -1299,8 +1500,8 @@ def _(file_name):
 
 
 @app.cell
-def _(file_name):
-    path = "/workspace/experiments_rand_simann_bo/bayes_opt_experiments/" + file_name
+def _(file_name, results_dir):
+    path = results_dir + file_name
     return (path,)
 
 
