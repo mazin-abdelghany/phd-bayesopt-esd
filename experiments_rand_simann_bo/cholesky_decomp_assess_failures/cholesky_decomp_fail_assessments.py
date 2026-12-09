@@ -274,9 +274,16 @@ def _(mo):
 
     The following error occurs:
     ```
-    2026-12-09 01:31:41.100223: W tensorflow/core/kernels/linalg/cholesky_op_gpu.cu.cc:205] Cholesky decomposition was not successful for batch 0. The input might not be valid. Filling lower-triangular output with NaNs.
-    2026-12-09 01:31:43.624207: W tensorflow/core/kernels/linalg/cholesky_op_gpu.cu.cc:205] Cholesky decomposition was not successful for batch 0. The input might not be valid. Filling lower-triangular output with NaNs.
-    2026-12-09 01:31:43.624476: E tensorflow/core/kernels/check_numerics_op.cc:293] abnormal_detected_host @0x79825f09ac00 = {1, 0} GPR posterior Cholesky factor is non-finite
+    2026-12-09 01:31:41.100223: W tensorflow/core/kernels/linalg/cholesky_op_gpu.cu.cc:205]
+    Cholesky decomposition was not successful for batch 0.
+    The input might not be valid. Filling lower-triangular output with NaNs.
+
+    2026-12-09 01:31:43.624207: W tensorflow/core/kernels/linalg/cholesky_op_gpu.cu.cc:205]
+    Cholesky decomposition was not successful for batch 0. The input might not be valid.
+    Filling lower-triangular output with NaNs.
+
+    2026-12-09 01:31:43.624476: E tensorflow/core/kernels/check_numerics_op.cc:293]
+    abnormal_detected_host @0x79825f09ac00 = {1, 0} GPR posterior Cholesky factor is non-finite
     ```
 
     `safe_tell` then outputs:
