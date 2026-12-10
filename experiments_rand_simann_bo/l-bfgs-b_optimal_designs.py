@@ -297,6 +297,18 @@ def _(delta0, delta1, fmt_bd, n_analyses, sigma2, sim):
     return
 
 
+@app.cell
+def _(delta0, fmt_bd, sigma2, ss):
+    ss.max_ess(
+        upper_bounds=fmt_bd.reverse_to_boundaries([ 1.668e+00,  1.596e-01  ,7.278e-01,  1.894e-01,  8.749e-01], 3)[0],
+        lower_bounds=fmt_bd.reverse_to_boundaries([ 1.668e+00,  1.596e-01  ,7.278e-01,  1.894e-01,  8.749e-01], 3)[1],
+        n_patients=56.86,
+        null_hypothesis=delta0,
+        variance=sigma2
+    )
+    return
+
+
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
