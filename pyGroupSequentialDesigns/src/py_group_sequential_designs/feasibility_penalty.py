@@ -54,28 +54,28 @@ def smooth_penalty(
     # calculate beta from power
     beta = 1-power
     
-    # find the maximum alpha and beta
-    if alpha <= 0.5:
-        max_alpha = (alpha - 1)**2
-    else:
-        max_alpha = alpha**2
+    # # find the maximum alpha and beta
+    # if alpha <= 0.5:
+    #     max_alpha = (alpha - 1)**2
+    # else:
+    #     max_alpha = alpha**2
     
-    if beta <= 0.5:
-        max_beta = (beta - 1)**2
-    else:
-        max_beta = beta**2
+    # if beta <= 0.5:
+    #     max_beta = (beta - 1)**2
+    # else:
+    #     max_beta = beta**2
 
-    # min-max scale if scaled=True; note min alpha and beta is 0
-    if scaled:
-        val_a = (alpha_prime - alpha)**2
-        val_b = (beta_prime - beta)**2
+    # # min-max scale if scaled=True; note min alpha and beta is 0
+    # if scaled:
+    #     val_a = (alpha_prime - alpha)**2
+    #     val_b = (beta_prime - beta)**2
 
-        val_a_scaled = val_a / max_alpha
-        val_b_scaled = val_b / max_beta
+    #     val_a_scaled = val_a / max_alpha
+    #     val_b_scaled = val_b / max_beta
 
-        return scale_factor * (val_a_scaled + val_b_scaled)
-    else:
-        return mu * ((alpha_prime - alpha)**2 + (beta_prime - beta)**2)
+    #     return scale_factor * (val_a_scaled + val_b_scaled)
+    # else:
+    return mu * ((alpha_prime - alpha)**2 + (beta_prime - beta)**2)
 
 # smooth penalty no beta no scaling
 def smooth_pen_no_beta(
