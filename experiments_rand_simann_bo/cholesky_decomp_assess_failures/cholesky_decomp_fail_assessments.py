@@ -233,7 +233,7 @@ def _(mo):
 
     The following settings cause a failure at experiment 23
     * 3 analyses
-    * Scaled loss: true
+    * Scaled loss: true (100, 8)
     * Remove n: true
     * Large box
     * 50 experiments
